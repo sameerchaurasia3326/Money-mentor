@@ -1,0 +1,27 @@
+# Secrets — never commit (don’t use `.env.*` — it would ignore `.env.example`)
+.env
+.env.local
+.env.development.local
+
+# Python
+backend/venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Node
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# IDE / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Logs / local DB
+*.log
+*.sqlite3
