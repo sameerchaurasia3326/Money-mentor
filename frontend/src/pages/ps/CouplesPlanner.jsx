@@ -1,18 +1,27 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Users, ArrowLeft } from 'lucide-react';
 import Card from '../../components/ui/Card';
 import Button from '../../components/ui/Button';
 import { postCouplesPlan } from '../../services/api';
+import { useFinance } from '../../context/FinanceContext';
 
 const CouplesPlanner = () => {
+  const { formData } = useFinance();
   const [a, setA] = useState(120000);
   const [b, setB] = useState(90000);
   const [rent, setRent] = useState(25000);
   const [hraA, setHraA] = useState(40000);
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
+
+  // Sync Partner A income whenever user profile data arrives from API
+  useEffect(() => {
+    if (formData.income && formData.income > 0) {
+      setA(formData.income);
+    }
+  }, [formData.income]);
 
   const run = async () => {
     setLoading(true);

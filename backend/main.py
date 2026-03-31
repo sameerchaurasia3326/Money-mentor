@@ -595,6 +595,19 @@ async def ps_fire_roadmap(
         raise HTTPException(status_code=400, detail="Run AI analysis on the dashboard first.")
     rec = profile.recommendations or {}
     monthly_sip = float(rec.get("monthly_sip", 0))
+
+    # ── SIP repair: same logic as /api/analyze/status ─────────────────────────
+    income   = float(profile.income or 0)
+    expenses = float(profile.expenses or 0)
+    surplus  = income - expenses
+    if monthly_sip == 0 and surplus > 0:
+        monthly_sip = round(min(surplus * 0.35, income * 0.2), 0)
+        logger.info(
+            "[ps_fire_roadmap] Patched monthly_sip: 0 → %.0f (surplus=%.0f)",
+            monthly_sip, surplus,
+        )
+    # ─────────────────────────────────────────────────────────────────────────
+
     roadmap = ps_engine.fire_monthly_roadmap(
         profile.age or 30,
         profile.income or 0,
@@ -604,6 +617,7 @@ async def ps_fire_roadmap(
         currency=profile.currency or "INR",
     )
     return roadmap
+
 
 @app.post("/api/ps/life-event")
 async def ps_life_event(

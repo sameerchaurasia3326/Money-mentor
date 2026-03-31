@@ -1,12 +1,14 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Receipt, ArrowLeft } from 'lucide-react';
 import Card from '../../components/ui/Card';
 import Button from '../../components/ui/Button';
 import { postTaxCompare } from '../../services/api';
+import { useFinance } from '../../context/FinanceContext';
 
 const TaxWizard = () => {
+  const { formData } = useFinance();
   const [gross, setGross] = useState(1200000);
   const [c80, setC80] = useState(150000);
   const [d80, setD80] = useState(25000);
@@ -14,6 +16,13 @@ const TaxWizard = () => {
   const [nps, setNps] = useState(50000);
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
+
+  // Sync gross annual whenever user profile data arrives from API
+  useEffect(() => {
+    if (formData.income && formData.income > 0) {
+      setGross(Math.round(formData.income * 12));
+    }
+  }, [formData.income]);
 
   const run = async () => {
     setLoading(true);

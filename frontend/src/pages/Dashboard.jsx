@@ -240,9 +240,78 @@ const Dashboard = () => {
               </Card>
             </motion.div>
 
+            {/* ── Your Financial Profile Summary ───────────────────────────── */}
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: 0.2 }}
+            >
+              <Card className="!p-8" hover={false}>
+                <div className="flex items-center justify-between mb-6">
+                  <h3 className="text-lg font-black uppercase tracking-tighter flex items-center gap-3">
+                    <Briefcase size={20} className="text-emerald-400" />
+                    Your Financial Profile
+                  </h3>
+                  <span className="text-[10px] font-black uppercase px-3 py-1 bg-emerald-500/10 rounded-lg text-emerald-400 border border-emerald-500/20">
+                    Live data
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+                  {[
+                    {
+                      label: 'Monthly Income',
+                      value: formatValue(formData.income),
+                      color: 'text-emerald-400',
+                      bg: 'bg-emerald-500/10 border-emerald-500/20',
+                    },
+                    {
+                      label: 'Monthly Expenses',
+                      value: formatValue(formData.expenses),
+                      color: 'text-rose-400',
+                      bg: 'bg-rose-500/10 border-rose-500/20',
+                    },
+                    {
+                      label: 'Monthly Surplus',
+                      value: formatValue(Math.max(0, formData.income - formData.expenses)),
+                      color: formData.income > formData.expenses ? 'text-emerald-400' : 'text-rose-400',
+                      bg: formData.income > formData.expenses
+                        ? 'bg-emerald-500/10 border-emerald-500/20'
+                        : 'bg-rose-500/10 border-rose-500/20',
+                    },
+                    {
+                      label: 'Total Savings',
+                      value: formatValue(formData.savings || formData.total_savings || 0),
+                      color: 'text-blue-400',
+                      bg: 'bg-blue-500/10 border-blue-500/20',
+                    },
+                    {
+                      label: 'Debt',
+                      value: formatValue(formData.debt || 0),
+                      color: formData.debt > 0 ? 'text-amber-400' : 'text-gray-400',
+                      bg: formData.debt > 0
+                        ? 'bg-amber-500/10 border-amber-500/20'
+                        : 'bg-white/5 border-white/10',
+                    },
+                    {
+                      label: 'Age',
+                      value: formData.age ? `${formData.age} yrs` : '—',
+                      color: 'text-purple-400',
+                      bg: 'bg-purple-500/10 border-purple-500/20',
+                    },
+                  ].map(({ label, value, color, bg }) => (
+                    <div key={label} className={`p-4 rounded-2xl border ${bg} flex flex-col gap-1`}>
+                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-500">{label}</p>
+                      <p className={`text-base font-black ${color} tabular-nums`}>{value}</p>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            </motion.div>
+
             <div className="mb-4">
               <DecisionWidget />
             </div>
+
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
               <Card className="lg:col-span-2 !p-10 hover:shadow-[0_0_50px_rgba(16,185,129,0.03)] transition-all duration-500" hover={false}>
