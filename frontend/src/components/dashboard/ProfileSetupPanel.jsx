@@ -61,6 +61,7 @@ const ProfileSetupPanel = () => {
       income: 150000,
       expenses: 45000,
       savings: 1200000,
+      total_savings: 1200000,
       debt: 0,
       financial_goals: ['FIRE'],
     });
@@ -75,7 +76,8 @@ const ProfileSetupPanel = () => {
         age: formData.age,
         income: formData.income,
         expenses: formData.expenses,
-        savings: formData.savings,
+        savings: formData.total_savings ?? formData.savings,
+        total_savings: formData.total_savings ?? formData.savings,
         debt: formData.debt ?? 0,
         currency: currency.code,
       };
@@ -184,15 +186,23 @@ const ProfileSetupPanel = () => {
                     />
                   )}
                   {step === 4 && (
-                    <InputField
-                      label="Current Net Savings"
-                      icon={<PiggyBank size={14} />}
-                      type="number"
-                      autoFocus
-                      value={formData.savings}
-                      onChange={(e) => setFormData({ ...formData, savings: Number(e.target.value) })}
-                      placeholder="e.g. 50000"
-                    />
+                    <div className="space-y-2">
+                      <InputField
+                        label="Total Savings (₹)"
+                        icon={<PiggyBank size={14} />}
+                        type="number"
+                        autoFocus
+                        value={formData.total_savings ?? formData.savings}
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          setFormData({ ...formData, total_savings: val, savings: val });
+                        }}
+                        placeholder="e.g. 50000"
+                      />
+                      <p className="text-xs text-gray-500 font-medium">
+                        Include bank balance + liquid funds (not monthly savings)
+                      </p>
+                    </div>
                   )}
                 </motion.div>
               </AnimatePresence>

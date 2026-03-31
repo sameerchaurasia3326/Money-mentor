@@ -2,7 +2,7 @@ from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, status, Up
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator, ConfigDict
 from typing import List, Dict, Any, Optional
 import json
 import os
@@ -53,7 +53,7 @@ class UserFinancialData(BaseModel):
     age: int
     income: float
     expenses: float
-    savings: float
+    savings: float  # Total liquid bank balance (NOT monthly surplus income−expenses)
     debt: Optional[float] = 0.0
     currency: Optional[str] = "USD"
 
@@ -205,8 +205,12 @@ async def run_analysis_pipeline(user_id: int, data: UserFinancialData, db_sessio
                 )
                 db.add(profile)
             
+            user_row = await db.execute(select(models.User).where(models.User.id == user_id))
+            user_obj = user_row.scalars().first()
+            if user_obj:
+                user_obj.total_savings = float(data.savings)
             await db.commit()
-            logger.info(f"💾 [run_analysis_pipeline] Skeleton profile persisted for User {user_id}.")
+            logger.info(f"💾 [run_analysis_pipeline] Skeleton profile persisted for User {user_id} (total_savings synced on users).")
 
         # STEP 2: Trigger AI Analysis
         initial_state = {
@@ -255,11 +259,13 @@ async def analyze_financials(
     }
 
 def _profile_snapshot(profile: models.FinancialProfile) -> dict:
+    sav = profile.savings
     return {
         "age": profile.age,
         "income": profile.income,
         "expenses": profile.expenses,
-        "savings": profile.savings,
+        "savings": sav,
+        "total_savings": sav,
         "debt": float(profile.debt or 0.0),
         "currency": profile.currency or "USD",
     }
@@ -279,19 +285,67 @@ async def get_analysis_status(current_user: models.User = Depends(auth.get_curre
     if not profile.analysis_data or profile.analysis_data.get("status") == "PROCESSING":
         return {"status": "PROCESSING", "profile": snapshot, "data": None}
         
+    # ── SIP repair: if stored monthly_sip is 0 but surplus is positive, patch it ──
+    rec = profile.recommendations or {}
+    stored_sip = float(rec.get("monthly_sip", 0))
+    income    = float(profile.income or 0)
+    expenses  = float(profile.expenses or 0)
+    surplus   = income - expenses
+
+    if stored_sip == 0 and surplus > 0:
+        # Heuristic: 35% of surplus or 20% of income, whichever is lower
+        repaired_sip = round(min(surplus * 0.35, income * 0.2), 0)
+        rec = dict(rec)  # don't mutate the stored object
+        rec["monthly_sip"] = repaired_sip
+        if not rec.get("strategy_type"):
+            rec["strategy_type"] = "Equity SIP Growth"
+        if not rec.get("reasoning"):
+            rec["reasoning"] = "Positive surplus — systematic SIP from surplus while building a 6-month emergency fund."
+        logger.info(
+            "[get_analysis_status] Patched monthly_sip: 0 → %.0f (surplus=%.0f, income=%.0f)",
+            repaired_sip, surplus, income,
+        )
+
     return {
         "status": "COMPLETED",
         "profile": snapshot,
         "data": {
             "health_score": profile.analysis_data["health_score"],
             "fire_status": profile.analysis_data["fire_status"],
-            "investment_recommendation": profile.recommendations,
+            "investment_recommendation": rec,
             "impact_metrics": profile.impact_data
         }
     }
 
+
 class DecisionRequest(BaseModel):
-    query: str
+    model_config = ConfigDict(extra="forbid")
+
+    income: float = Field(..., ge=0)
+    expenses: float = Field(..., gt=0, description="Monthly expenses; must be > 0 for runway months")
+    savings: float = Field(..., ge=0, description="Total savings only (maps to total_savings)")
+    debt: float = Field(..., ge=0)
+    purchase_amount: float = Field(..., ge=0)
+
+    @field_validator("income", "expenses", "savings", "debt", "purchase_amount", mode="before")
+    @classmethod
+    def validate_numeric_only(cls, v):
+        # Reject numeric strings like "50000"; require real JSON numbers.
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError("Must be a number")
+        return float(v)
+
+    @property
+    def total_savings(self) -> float:
+        # Compatibility alias: upstream sends `savings`, domain logic uses total_savings.
+        return self.savings
+
+
+def _format_currency(amount: float, currency_code: str = "INR") -> str:
+    symbol_map = {"INR": "₹", "USD": "$", "EUR": "€"}
+    symbol = symbol_map.get((currency_code or "").upper(), f"{currency_code} ")
+    return f"{symbol}{amount:,.0f}"
+
 
 @app.post("/api/decision")
 async def get_financial_decision(
@@ -299,74 +353,163 @@ async def get_financial_decision(
     current_user: models.User = Depends(auth.get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
+    """
+    Purchase analysis: accepts JSON { income, expenses, savings, debt, purchase_amount },
+    runs `evaluate_purchase_decision`, returns structured JSON.
+    """
     result = await db.execute(select(models.FinancialProfile).where(models.FinancialProfile.user_id == current_user.id))
     profile = result.scalars().first()
-    
+
     if not profile:
         raise HTTPException(status_code=400, detail="Please complete onboarding first")
 
-    # 1. AI Extraction (Extract amount from query)
-    from langchain_openai import ChatOpenAI
-    from langchain_core.prompts import ChatPromptTemplate
-    from pydantic import Field
-    
-    class ExtractedAmount(BaseModel):
-        amount: float = Field(description="The numeric value of the purchase mentioned")
-        currency: str = Field(description="The currency code or symbol")
+    profile_savings = float(profile.savings or 0)
+    req_savings = float(request.savings)
+    # Prefer persisted total savings (financial_profiles.savings) — never derive from income−expenses.
+    total_savings = profile_savings if profile_savings > 0 else req_savings
 
-    llm = ChatOpenAI(model="gpt-4o", temperature=0)
-    structured_llm = llm.with_structured_output(ExtractedAmount)
-    
-    prompt = ChatPromptTemplate.from_template(
-        "Extract the purchase amount and currency from this financial query: {query}"
+    surplus = float(request.income) - float(request.expenses)
+    input_payload = {
+        "income": request.income,
+        "expenses": request.expenses,
+        "savings_request": req_savings,
+        "savings_profile_db": profile_savings,
+        "savings_resolved": total_savings,
+        "debt": request.debt,
+        "purchase_amount": request.purchase_amount,
+        "monthly_surplus_income_minus_expenses": surplus,
+    }
+    logger.info(
+        "[purchase_analysis] INPUT user_id=%s %s",
+        current_user.id,
+        json.dumps(input_payload, default=str),
     )
-    chain = prompt | structured_llm
-    
+    if surplus > 0 and abs(req_savings - surplus) <= max(1.0, 0.005 * abs(surplus)):
+        logger.warning(
+            "[purchase_analysis] WARNING: request savings (%.2f) ≈ monthly surplus (%.2f). "
+            "Ensure client sends total bank balance, not (income − expenses).",
+            req_savings,
+            surplus,
+        )
+
+    from tools.financial_decision import evaluate_purchase_decision
+
     try:
-        extraction = await chain.ainvoke({"query": request.query})
-        purchase_amount = extraction.amount
-        
-        # 2. Rule-Based Logic
-        total_savings = profile.savings
-        monthly_expenses = profile.expenses
-        emergency_fund_target = 6 * monthly_expenses
-        
-        reasons = []
-        is_affordable = True
-        
-        # Rule 1: 50% Savings Check
-        if purchase_amount > 0.5 * total_savings:
-            is_affordable = False
-            reasons.append(f"This purchase exceeds 50% of your total savings ({profile.currency} {total_savings}).")
-            
-        # Rule 2: Emergency Fund Check
-        remaining_savings = total_savings - purchase_amount
-        if remaining_savings < emergency_fund_target:
-            is_affordable = False
-            months_covered = remaining_savings / monthly_expenses if monthly_expenses > 0 else 0
-            reasons.append(f"Your emergency runway would drop to {months_covered:.1f} months (minimum 6 required).")
-            
-        if is_affordable:
+        out = evaluate_purchase_decision(
+            total_savings=total_savings,
+            monthly_expenses=request.expenses,
+            monthly_income=request.income,
+            purchase_amount=request.purchase_amount,
+        )
+
+        rec = out["recommendation"]
+        if rec == "INSUFFICIENT_DATA":
+            decision = "Insufficient Data"
+            reason = out.get(
+                "reason",
+                "Add your total liquid savings (bank + liquid funds) on the dashboard and save your profile.",
+            )
+            action = "Update profile with full savings balance, then run analysis again."
+            impact_level = out["impact"]
+            return {
+                "ok": False,
+                "recommendation": rec,
+                "decision": decision,
+                "reason": reason,
+                "action": action,
+                "before_months": 0.0,
+                "after_months": 0.0,
+                "emergency_before": 0.0,
+                "emergency_after": 0.0,
+                "impact": impact_level,
+                "small_purchase": False,
+                "purchase_amount": request.purchase_amount,
+                "total_savings": total_savings,
+                "debt": request.debt,
+                "currency": profile.currency or "INR",
+                "savings_source": "profile" if profile_savings > 0 else "request",
+            }
+        if rec == "SAFE":
             decision = "Affordable"
-            reason = "This purchase fits within your safety margins and doesn't compromise your 6-month emergency fund."
+            reason = (
+                f"Emergency runway after purchase: {out['after_months']:.1f} months "
+                f"(from {out['before_months']:.1f} months). "
+                + ("Small purchase vs income (<5%). " if out.get("small_purchase") else "")
+                + "Within acceptable range."
+            )
+            action = "You can proceed if this fits your monthly cash-flow plan."
+        elif rec == "RISKY":
+            decision = "Risky"
+            reason = (
+                f"Emergency runway after purchase falls to {out['after_months']:.1f} months "
+                f"(target comfort zone is typically >6 months). "
+                f"Before: {out['before_months']:.1f} months."
+            )
+            action = "Consider delaying, reducing the purchase, or topping up savings first."
         else:
             decision = "Not Recommended"
-            reason = " ".join(reasons)
-            
-        return {
+            cc = profile.currency or "INR"
+            reason = (
+                f"Emergency runway after purchase would be {out['after_months']:.1f} months "
+                f"(below 3 months). Total savings {_format_currency(total_savings, cc)} vs purchase {_format_currency(request.purchase_amount, cc)}."
+            )
+            action = "Do not proceed until you rebuild liquidity or shrink the purchase size."
+
+        impact_level = out["impact"]
+
+        response_body: Dict[str, Any] = {
+            "ok": True,
+            "recommendation": rec,
+            "summary":        out.get("summary", rec),
+            "explanation":    out.get("explanation", reason),
+            "next_step":      out.get("next_step", action),
             "decision": decision,
             "reason": reason,
-            "amount_extracted": purchase_amount,
-            "currency_extracted": extraction.currency,
-            "impact": {
-                "remaining_savings": remaining_savings,
-                "emergency_fund_status": "Secure" if is_affordable else "At Risk"
-            }
+            "action": action,
+            "before":         out.get("before", out["before_months"]),
+            "after":          out.get("after",  out["after_months"]),
+            "before_months":  out["before_months"],
+            "after_months":   out["after_months"],
+            "emergency_before": out["emergency_before"],
+            "emergency_after":  out["emergency_after"],
+            "impact": impact_level,
+            "small_purchase": out.get("small_purchase", False),
+            "low_savings":    out.get("low_savings", False),
+            "warning":        out.get("warning"),
+            "savings_warning": out.get("savings_warning"),
+            "purchase_amount": request.purchase_amount,
+            "total_savings": total_savings,
+            "debt": request.debt,
+            "currency": profile.currency or "INR",
+            "savings_source": "profile" if profile_savings > 0 else "request",
+            "amount_extracted": request.purchase_amount,
+            "currency_extracted": profile.currency or "INR",
+            "legacy_impact": {
+                "remaining_savings": total_savings - request.purchase_amount,
+                "emergency_fund_status": "Secure" if rec == "SAFE" else ("Caution" if rec == "RISKY" else "At Risk"),
+            },
         }
-        
+
+        logger.info(
+            "[purchase_analysis] OUTPUT user_id=%s %s",
+            current_user.id,
+            json.dumps(response_body, default=str),
+        )
+        return response_body
+
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"❌ [get_financial_decision] Failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="Failed to analyze decision. Please try again.")
+        logger.exception(
+            "[purchase_analysis] FAILED user_id=%s input=%s error=%s",
+            current_user.id,
+            json.dumps(input_payload, default=str),
+            str(e),
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Purchase analysis failed. Please try again.",
+        ) from e
 
 @app.post("/api/chat")
 async def chat_with_mentor(

@@ -10,6 +10,7 @@ class User(Base):
     hashed_password = Column(String)
     created_at = Column(JSON) # Simple timestamp or datetime
     is_onboarded = Column(Boolean, default=False)
+    total_savings = Column(Float, default=0.0, nullable=False)
 
     profile = relationship("FinancialProfile", back_populates="user", uselist=False)
 

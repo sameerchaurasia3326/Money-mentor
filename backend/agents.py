@@ -89,12 +89,20 @@ async def strategy_generator_node(state: AgentState):
     logger.info("⚡ [strategy_generator] Node triggered!")
     user_data = state["user_data"]
     
+    income = float(user_data.get("income") or 0)
+    expenses = float(user_data.get("expenses") or 0)
+    surplus = income - expenses
+    sip_floor = round(min(surplus * 0.35, income * 0.2), 0) if surplus > 0 else 0
+
     prompt = (
-        f"Analyze this user's data: {user_data}.\n"
-        "If expenses > income, prioritize 'Debt Reduction' and 'Survival Mode'. "
-        "If savings are zero, prioritize 'Starter Emergency Fund' (1 month expenses). "
-        "Return a precise strategy_type and monthly_sip. "
-        "If they cannot afford an SIP, set monthly_sip to 0 and recommend a 'Recovery' strategy."
+        f"Analyze this user's financial data: {user_data}.\n"
+        f"Monthly surplus (income - expenses) = {surplus:.0f}.\n"
+        "Rules:\n"
+        "- If surplus <= 0: strategy_type='Recovery / Survival Mode', monthly_sip=0.\n"
+        f"- If surplus > 0: monthly_sip MUST be > 0. Suggested minimum: {sip_floor:.0f} (35% of surplus or 20% of income, whichever is lower).\n"
+        "- If savings are zero: strategy_type='Starter Emergency Fund', monthly_sip = half of surplus.\n"
+        "- NEVER return monthly_sip=0 when surplus is positive.\n"
+        "Return a precise strategy_type and monthly_sip as a number (not 0 if surplus > 0)."
     )
     
     llm = get_llm()
@@ -125,7 +133,20 @@ async def strategy_generator_node(state: AgentState):
         if recommendation is None:
             recommendation = _heuristic_investment_strategy(user_data)
             logger.info("[strategy_generator] Using heuristic InvestmentStrategy (Ollama / local friendly)")
-    
+
+    # ── Sanity guard: LLM said SIP=0 but user has positive surplus → override ──
+    if recommendation is not None and recommendation.monthly_sip == 0 and surplus > 0:
+        logger.warning(
+            "[strategy_generator] LLM returned monthly_sip=0 despite surplus=%.0f — overriding with heuristic",
+            surplus,
+        )
+        heuristic = _heuristic_investment_strategy(user_data)
+        recommendation = InvestmentStrategy(
+            strategy_type=recommendation.strategy_type,  # keep LLM's strategy label
+            monthly_sip=heuristic.monthly_sip,           # use heuristic's SIP amount
+            reasoning=recommendation.reasoning,
+        )
+
     state["recommendation"] = recommendation
     return state
 

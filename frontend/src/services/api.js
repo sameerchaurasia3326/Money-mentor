@@ -101,13 +101,56 @@ export const chatWithMentor = async (message, context = null) => {
   }
 };
 
-export const getFinancialDecision = async (query) => {
+/**
+ * Build POST /api/decision body: all keys are numbers (never strings).
+ * @param {{ income: unknown, expenses: unknown, savings: unknown, debt?: unknown, purchase_amount: unknown }} raw
+ * @returns {{ income: number, expenses: number, savings: number, debt: number, purchase_amount: number }}
+ */
+export function buildPurchaseDecisionPayload(raw) {
+  const income = Number(raw.income);
+  const expenses = Number(raw.expenses);
+  const savings = Number(raw.savings);
+  const debt = Number(raw.debt ?? 0);
+  const purchase_amount = Number(raw.purchase_amount);
+  const out = { income, expenses, savings, debt, purchase_amount };
+  for (const [key, val] of Object.entries(out)) {
+    if (!Number.isFinite(val)) {
+      throw new Error(`Invalid or missing numeric field: ${key}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * Example (axios):
+ *   const body = buildPurchaseDecisionPayload({
+ *     income: 150000,
+ *     expenses: 45000,
+ *     savings: 500000,
+ *     debt: 0,
+ *     purchase_amount: 50000,
+ *   });
+ *   await api.post('/api/decision', body);
+ *
+ * Example (fetch):
+ *   const body = buildPurchaseDecisionPayload({ ... });
+ *   await fetch('http://localhost:8000/api/decision', {
+ *     method: 'POST',
+ *     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+ *     body: JSON.stringify(body),
+ *   });
+ */
+export const getFinancialDecision = async (payload) => {
   try {
-    const response = await api.post('/api/decision', { query });
+    const body = buildPurchaseDecisionPayload(payload);
+    const response = await api.post('/api/decision', body);
     return { data: response.data, error: null };
   } catch (error) {
     console.error('API Error (decision):', error);
-    return { data: null, error: error.response?.data?.detail || error.message };
+    const msg = error.message?.includes('Invalid or missing')
+      ? error.message
+      : error.response?.data?.detail || error.message;
+    return { data: null, error: msg };
   }
 };
 

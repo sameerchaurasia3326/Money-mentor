@@ -13,6 +13,7 @@ export const FinanceProvider = ({ children }) => {
     income: 100000,
     expenses: 40000,
     savings: 500000,
+    total_savings: 500000,
     debt: 0,
     financial_goals: ['FIRE'],
   });
@@ -55,6 +56,7 @@ export const FinanceProvider = ({ children }) => {
           income: data.profile.income ?? prev.income,
           expenses: data.profile.expenses ?? prev.expenses,
           savings: data.profile.savings ?? prev.savings,
+          total_savings: data.profile.total_savings ?? data.profile.savings ?? prev.total_savings ?? prev.savings,
           debt: data.profile.debt ?? prev.debt,
         }));
         const c = currencies.find((x) => x.code === data.profile.currency);
